@@ -34,9 +34,9 @@ const byte MLX90640_address = 0x33;
 // ---------------- Detection tuning ----------------
 #define FG_DELTA         2.0f   // °C above background to count as foreground
 #define PEAK_MIN_DELTA   3.0f   // A blob must have a peak at least this far above background
-#define PEAK_RADIUS      2      // Min spacing between heads (px). Raise if one person splits in two.
-#define MIN_BLOB_AREA    5      // px
-#define MAX_BLOB_AREA    40     // px, rejects huge warm regions (sun patch, heater, door glare)
+#define PEAK_RADIUS      30      // Min spacing between heads (px). Raise if one person splits in two.
+#define MIN_BLOB_AREA    175      // px
+#define MAX_BLOB_AREA    724     // px, rejects huge warm regions (sun patch, heater, door glare)
 #define MAX_BLOBS        12
 #define SMOOTH_DELTA     1      // 1 = 3x3 average of the difference image
 

@@ -19,7 +19,7 @@ public:
     struct Config {
         Axis axis = AXIS_X;            // axis perpendicular to the doorway
         int16_t lineMm = 0;            // doorway position along `axis`
-        int16_t hysteresisMm = 150;    // deadband half-width around the line
+        int16_t hysteresisMm = 200;    // deadband half-width around the line
         bool insideIsPositive = true;  // which side of the line is the room
 
         // Region of interest; detections outside are ignored.

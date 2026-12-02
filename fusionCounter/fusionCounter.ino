@@ -41,12 +41,15 @@
 #include "LD2450.h"
 #include "DoorCounter.h"
 #include "ThermalCounter.h"
+#include "WirelessCommunication.h"
+#include "sharedVariable.h"
+#include "Preferences.h"
 
 // --- Wi-Fi & Server Configuration ---
 const char* ssid = "MWireless";
 const char* password = "YOUR_WIFI_PASSWORD";
 const char* serverUrl = "http://your-central-server.local/api/occupancy";
-const bool ENABLE_WIFI = false;
+const bool ENABLE_WIFI = true;
 
 #define RADAR_RX_PIN 3
 #define RADAR_TX_PIN -1
@@ -132,6 +135,14 @@ struct ThermalSummary {
     float maxDelta;
     uint16_t maxRegion;
 };
+
+// WiFi variables and function stubs
+uint32_t is_pressed();
+void init_non_vol_storage();
+void update_non_vol_count();
+void update_button_count();
+volatile shared_uint32 x;
+Preferences nonVol;//used to store the count in nonvolatile memory
 
 void recordThermalStat() {
     ThermalStat s = {};
@@ -288,7 +299,10 @@ void countEvent(int8_t dir, const char* source) {
     Serial.printf("[%8.2fs] %s (%s) | In: %lu  Out: %lu  Occupancy: %ld\n",
                   millis() / 1000.0f, dir > 0 ? "ENTERED" : "EXITED ", source,
                   (unsigned long)entries, (unsigned long)exits, (long)occupancy);
-    if (ENABLE_WIFI) sendOccupancyUpdate(occupancy);
+    if (ENABLE_WIFI) {
+        update_button_count();//update shared variable x (shared with WiFi task)
+        update_non_vol_count();//updates nonvolatile count 
+    } //sendOccupancyUpdate(occupancy);
 }
 
 bool thermalActive() {
@@ -464,6 +478,7 @@ void resetCounts() {
     ghostsRejected = duplicatesRejected = mergesAdded = 0;
     memset(radarQueue, 0, sizeof(radarQueue));
     radarCounter.reset();
+    reset_button_count();
 }
 
 // BOOT button: tap = reset counts, hold 1-3 s = debug stream, hold > 3 s = swap in/out
@@ -501,6 +516,10 @@ void setup() {
     pinMode(LED_PIN, OUTPUT);
     digitalWrite(LED_PIN, LOW);
     pinMode(BUTTON_PIN, INPUT_PULLUP);
+    init_wifi_task();
+    init_non_vol_count();//initializes nonvolatile memory and retrieves latest count
+    INIT_SHARED_VARIABLE(x, occupancy);//init shared variable used to tranfer info to WiFi core
+
     delay(200);
     Serial.println("Fusion door counter (MLX90640 + LD2450)");
 
@@ -578,13 +597,43 @@ void loop() {
     }
 }
 
-void sendOccupancyUpdate(int count) {
-    if (WiFi.status() == WL_CONNECTED) {
-        HTTPClient http;
-        http.begin(serverUrl);
-        http.addHeader("Content-Type", "application/json");
-        String payload = "{\"team\": 1, \"occupancy\": " + String(count) + "}";
-        http.POST(payload);
-        http.end();
-    }
+// void sendOccupancyUpdate(int count) {
+//     if (WiFi.status() == WL_CONNECTED) {
+//         HTTPClient http;
+//         http.begin(serverUrl);
+//         http.addHeader("Content-Type", "application/json");
+//         String payload = "{\"team\": 1, \"occupancy\": " + String(count) + "}";
+//         http.POST(payload);
+//         http.end();
+//     }
+// }
+
+//initializes nonvolatile memory and retrieves latest count
+void init_non_vol_count()
+{
+  nonVol.begin("nonVolData", false);//Create a “storage space” in the flash memory called "nonVolData" in read/write mode
+  occupancy = 0; //nonVol.getUInt("occupancy", 0);//attempts to retrieve "count" from nonVolData, sets it 0 if not found
+}
+
+//updates nonvolatile memery with lates value of count
+void update_non_vol_count()
+{
+  nonVol.putUInt("occupancy", occupancy);//write count to nonvolatile memory
+}
+
+//example code that updates a shared variable (which is printed to server)
+//under the hood, this implementation uses a semaphore to arbitrate access to x.value
+void update_button_count()
+{
+  //minimized time spend holding semaphore
+  LOCK_SHARED_VARIABLE(x);
+  x.value = occupancy;
+  UNLOCK_SHARED_VARIABLE(x);   
+}
+
+void reset_button_count()
+{
+  LOCK_SHARED_VARIABLE(x);
+  x.value = 0;
+  UNLOCK_SHARED_VARIABLE(x);  
 }

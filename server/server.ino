@@ -58,17 +58,27 @@ void loop()
       //measure_delta_time(line.length());//comment this out if you don't want to see this info printed
       switch(line[0])
       {
-        case '-'  : Serial.printf("updated count: %u\r\n", --count);
+        case '-'  : --count;
           break;
-        case '+'  : Serial.printf("updated count: %u\r\n", ++count);
+        case '+'  : ++count;
           break;
-        case '#'  : Serial.printf("updated count: %u\r\n", count = line.substring(1).toInt());
+        case '#'  : count = line.substring(1).toInt();
           break;
         case '\0' : //nothing to do if empty String
           break;
         default   : Serial.println(line);
           if(line.indexOf("client started") >= 0) resetRequestFlag = 0;//indicates reset was sucessful
       }
+
+      // If count changed, print it
+      if (count != prev_count) {
+        Serial.printf("Occupancy: %u\r\n", count);
+        prev_count = count;
+      }
+
+
+
+
       //if flag is set, we send a reset request
       if (resetRequestFlag)
       {

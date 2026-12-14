@@ -22,16 +22,10 @@ inline uint32_t le32(const uint8_t* p) {
 inline void put16(uint8_t* p, uint16_t v) { p[0] = v & 0xFF; p[1] = v >> 8; }
 }  // namespace
 
-#if defined(ARDUINO_ARCH_ESP32)
 void LD2450::begin(HardwareSerial& serial, int8_t rxPin, int8_t txPin, uint32_t baud) {
     serial.setRxBufferSize(1024);
     serial.begin(baud, SERIAL_8N1, rxPin, txPin);
-    begin(static_cast<Stream&>(serial));
-}
-#endif
-
-void LD2450::begin(Stream& stream) {
-    stream_ = &stream;
+    stream_ = &serial;
     idx_ = 0;
     newFrame_ = false;
 }
@@ -58,8 +52,7 @@ bool LD2450::update() {
     return got;
 }
 
-// Byte-wise state machine: sync on the 4-byte header, collect 30 bytes,
-// verify footer. Never blocks.
+// sync on AA FF 03 00, then take the rest of the 30 bytes and check 55 CC
 bool LD2450::feed(uint8_t b) {
     if (idx_ < 4) {
         if (b == kDataHeader[idx_]) {
@@ -106,12 +99,8 @@ void LD2450::parseDataFrame() {
     newFrame_ = true;
 }
 
-// ---------------------------------------------------------------------------
-// Configuration protocol
-//   FD FC FB FA | len(2) | cmd(2) | value(n) | 04 03 02 01
-// ACK:
-//   FD FC FB FA | len(2) | cmd|0x0100 (2) | status(2) | payload | 04 03 02 01
-// ---------------------------------------------------------------------------
+// config frame: FD FC FB FA | len | cmd | value | 04 03 02 01
+// ack cmd word is the command with 0x0100 or'd in, then a status word
 
 bool LD2450::sendCommand(uint16_t cmd, const uint8_t* value, uint8_t valueLen,
                          uint8_t* ackPayload, uint8_t ackCap, uint8_t* ackLen) {
@@ -126,7 +115,7 @@ bool LD2450::sendCommand(uint16_t cmd, const uint8_t* value, uint8_t valueLen,
     stream_->write(kCmdFooter, sizeof(kCmdFooter));
     stream_->flush();
 
-    // Scan incoming bytes for an ACK header; data frames may be interleaved.
+    // data frames keep coming while we wait for the ack header
     const uint32_t start = millis();
     uint8_t matched = 0;
     uint8_t body[64];
@@ -138,7 +127,7 @@ bool LD2450::sendCommand(uint16_t cmd, const uint8_t* value, uint8_t valueLen,
             continue;
         }
 
-        // Header matched: read length (2), then body (len), then footer (4).
+        // got the header. length, body, footer.
         uint8_t lenBytes[2] = {b, 0};
         if (stream_->readBytes(&lenBytes[1], 1) != 1) return false;
         uint16_t len = le16(lenBytes);
@@ -174,7 +163,7 @@ bool LD2450::exitConfig() {
 
 bool LD2450::runConfigCommand(uint16_t cmd, const uint8_t* value, uint8_t valueLen,
                               uint8_t* ackPayload, uint8_t ackCap, uint8_t* ackLen) {
-    // The first enable-config after a data stream sometimes gets lost; retry once.
+    // first enable-config after a stream of data frames sometimes gets dropped
     if (!enterConfig() && !enterConfig()) return false;
     bool ok = sendCommand(cmd, value, valueLen, ackPayload, ackCap, ackLen);
     exitConfig();

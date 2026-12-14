@@ -28,7 +28,6 @@
 #define MAX_TRACKS       ThermalCounter::kMaxTracks
 #define MATCH_DIST       7.0f   // Max px a person can move between frames and stay the same track (~8 fps)
 #define MAX_MISSED       4      // Frames a track may vanish before being dropped
-#define TRAVEL_ALONG_COLS 1     // 1 = people walk along the 32-px axis, 0 = along the 24-px axis
 #define LINE_HYSTERESIS  1.0f   // Dead zone (px) either side of the center line
 #define SWAP_DIRECTION   0      // 1 = flip which direction counts as IN
 
@@ -98,7 +97,7 @@ void computeDelta() {
 #endif
 }
 
-// Slowly absorb the environment into the background, but never absorb people
+// only nudge pixels that are already close to the background
 void updateBackground() {
     for (int i = 0; i < NPIX; i++) {
         if (sd[i] < BG_UPDATE_DELTA) bg[i] += BG_ALPHA * (temps[i] - bg[i]);
@@ -112,7 +111,7 @@ int detectBlobs() {
         if (sd[i] > frameMaxDelta) frameMaxDelta = sd[i];
     }
 
-    // Connected components (8-connectivity)
+    // 8-connected regions
     memset(comp, 0, sizeof(comp));
     uint8_t nComp = 0;
     frameMaxRegion = 0;
@@ -144,7 +143,7 @@ int detectBlobs() {
         if (regionSize > frameMaxRegion) frameMaxRegion = regionSize;
     }
 
-    // Heat peaks (one per head) inside each component
+    // one peak per head, inside each region
     int nPeaks = 0;
     memset(work, 0, sizeof(work));
     for (int r = 0; r < ROWS && nPeaks < MAX_BLOBS; r++) {
@@ -174,7 +173,7 @@ int detectBlobs() {
         }
     }
 
-    // Assign every foreground pixel to its nearest peak in the same component
+    // give each warm pixel to the nearest peak in the same region
     for (int i = 0; i < NPIX; i++) {
         if (!fg[i]) continue;
         int r = i / COLS, c = i % COLS;
@@ -197,7 +196,7 @@ int detectBlobs() {
         if (temps[i] > b.maxTemp) b.maxTemp = temps[i];
     }
 
-    // Size filter + finalize
+    // drop blobs that are too small (or somehow the whole frame)
     int count = 0;
     for (int p = 0; p < nPeaks; p++) {
         const BlobWork& w = work[p];
@@ -214,19 +213,11 @@ int detectBlobs() {
 }
 
 inline float travelCoord(float x, float y) {
-#if TRAVEL_ALONG_COLS
     (void)y; return x;
-#else
-    (void)x; return y;
-#endif
 }
 
 inline float lineCenter() {
-#if TRAVEL_ALONG_COLS
     return (COLS - 1) / 2.0f;
-#else
-    return (ROWS - 1) / 2.0f;
-#endif
 }
 
 int8_t zoneOf(float pos, int8_t previous) {
@@ -238,9 +229,6 @@ int8_t zoneOf(float pos, int8_t previous) {
 
 void registerCrossing(int8_t from, int8_t to, uint8_t id) {
     bool isIn = (from < 0 && to > 0);
-#if SWAP_DIRECTION
-    isIn = !isIn;
-#endif
     if (crossingCb) crossingCb(isIn ? 1 : -1, id);
 }
 
@@ -294,7 +282,7 @@ void updateTracks() {
 }  // namespace
 
 bool begin() {
-    Wire.begin();
+    Wire.begin(21, 22);  // SDA = IO21, SCL = IO22
     Wire.setClock(1000000);
 
     Wire.beginTransmission(kAddress);
@@ -349,6 +337,11 @@ bool update(IdleHook idle) {
     return true;
 }
 
+void absorbBackground(float alpha) {
+    if (bgFrames < BG_INIT_FRAMES) return;
+    for (int i = 0; i < NPIX; i++) bg[i] += alpha * (temps[i] - bg[i]);
+}
+
 bool backgroundReady() { return bgFrames >= BG_INIT_FRAMES; }
 int blobCount() { return nBlobs; }
 const Blob& blob(int i) { return blobs[i]; }
@@ -361,11 +354,8 @@ TrackInfo track(int i) {
     info.id = t.id;
     float travel = travelCoord(t.x, t.y);
     info.travel = travel;
-#if TRAVEL_ALONG_COLS
     info.across = t.y;
-#else
-    info.across = t.x;
-#endif
+
     info.displacement = travel - t.startTravel;
     return info;
 }
@@ -375,11 +365,7 @@ float heatInBand(float acrossMin, float acrossMax, uint16_t* areaOut) {
     uint16_t area = 0;
     for (int i = 0; i < NPIX; i++) {
         if (!fg[i]) continue;
-#if TRAVEL_ALONG_COLS
         float across = i / COLS;
-#else
-        float across = i % COLS;
-#endif
         if (across >= acrossMin && across <= acrossMax) {
             heat += sd[i];
             area++;

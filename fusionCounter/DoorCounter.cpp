@@ -4,6 +4,7 @@ void DoorCounter::reset() {
     for (uint8_t i = 0; i < kMaxTracks; ++i) tracks_[i] = Track{};
     entries_ = exits_ = 0;
     occupancy_ = 0;
+    jumpsRejected_ = youngCrossingsIgnored_ = 0;
 }
 
 bool DoorCounter::inRoi(int16_t x, int16_t y) const {
@@ -20,7 +21,7 @@ int8_t DoorCounter::sideOf(int16_t x, int16_t y) const {
 
 DoorCounter::Event DoorCounter::stepSide(Track& t) {
     int8_t s = sideOf(t.x, t.y);
-    if (s == 0) return NONE;  // inside the deadband: keep pending state
+    if (s == 0) return NONE;
 
     if (t.side == 0) {
         t.side = s;
@@ -29,6 +30,14 @@ DoorCounter::Event DoorCounter::stepSide(Track& t) {
     }
     if (s == t.side) {
         t.pendingCount = 0;
+        return NONE;
+    }
+
+    if (t.hits < cfg_.minHitsToCount) {
+        // too few hits to trust a side change
+        t.side = s;
+        t.pendingCount = 0;
+        ++youngCrossingsIgnored_;
         return NONE;
     }
 
@@ -44,7 +53,7 @@ DoorCounter::Event DoorCounter::stepSide(Track& t) {
 }
 
 int8_t DoorCounter::update(const LD2450& radar, uint32_t now) {
-    // Gather in-ROI detections.
+    // detections inside the ROI
     int16_t mx[LD2450::kMaxTargets], my[LD2450::kMaxTargets];
     uint8_t m = 0;
     for (uint8_t i = 0; i < LD2450::kMaxTargets; ++i) {
@@ -56,9 +65,9 @@ int8_t DoorCounter::update(const LD2450& radar, uint32_t now) {
         }
     }
 
-    // Greedy nearest-neighbour association: repeatedly take the closest
-    // (track, detection) pair that lies within that track's gate.
+    // closest track/detection pair inside the gate, repeat until nothing is left
     bool used[LD2450::kMaxTargets] = {false};
+    bool jumpBlocked[LD2450::kMaxTargets] = {false};
     bool matched[kMaxTracks] = {false};
     int8_t net = 0;
 
@@ -72,12 +81,27 @@ int8_t DoorCounter::update(const LD2450& radar, uint32_t now) {
                             uint32_t(cfg_.maxSpeedMmPerS) * (now - tr.lastSeenMs) / 1000;
             uint32_t gate2 = gate * gate;
             int32_t predX = tr.x + int32_t(tr.vx * (now - tr.lastSeenMs) / 1000.0f);
+            uint32_t dtMs = now - tr.lastSeenMs;
+            if (dtMs == 0) dtMs = 1;
+            int32_t trackPos = int32_t(cfg_.axis == AXIS_X ? tr.x : tr.y) - cfg_.lineMm;
             for (uint8_t mi = 0; mi < m; ++mi) {
                 if (used[mi]) continue;
                 int32_t dx = int32_t(mx[mi]) - predX;
                 int32_t dy = int32_t(my[mi]) - tr.y;
                 uint32_t d2 = uint32_t(dx * dx) + uint32_t(dy * dy);
-                if (d2 <= gate2 && d2 < bestD2) {
+                if (d2 > gate2) continue;
+
+                // would have to jump the line faster than someone walks
+                int32_t detPos = int32_t(cfg_.axis == AXIS_X ? mx[mi] : my[mi]) - cfg_.lineMm;
+                if ((trackPos < 0) != (detPos < 0)) {
+                    uint32_t speed = uint32_t(abs(detPos - trackPos)) * 1000 / dtMs;
+                    if (speed > cfg_.maxCrossSpeedMmPerS) {
+                        jumpBlocked[mi] = true;
+                        continue;
+                    }
+                }
+
+                if (d2 < bestD2) {
                     bestD2 = d2;
                     bestT = ti;
                     bestM = mi;
@@ -97,6 +121,7 @@ int8_t DoorCounter::update(const LD2450& radar, uint32_t now) {
         tr.x = mx[bestM];
         tr.y = my[bestM];
         tr.lastSeenMs = now;
+        if (tr.hits < 255) ++tr.hits;
 
         Event ev = stepSide(tr);
         if (ev == ENTERED) {
@@ -112,9 +137,10 @@ int8_t DoorCounter::update(const LD2450& radar, uint32_t now) {
         }
     }
 
-    // Unmatched detections start new tracks.
+    // leftover detections become new tracks
     for (uint8_t mi = 0; mi < m; ++mi) {
         if (used[mi]) continue;
+        if (jumpBlocked[mi]) ++jumpsRejected_;
         for (uint8_t ti = 0; ti < kMaxTracks; ++ti) {
             Track& tr = tracks_[ti];
             if (tr.active) continue;
@@ -125,13 +151,14 @@ int8_t DoorCounter::update(const LD2450& radar, uint32_t now) {
             tr.x = mx[mi];
             tr.y = my[mi];
             tr.lastSeenMs = now;
+            tr.hits = 1;
             tr.side = sideOf(tr.x, tr.y);
             matched[ti] = true;
             break;
         }
     }
 
-    // Expire stale tracks.
+    // drop tracks we haven't seen in a while
     for (uint8_t ti = 0; ti < kMaxTracks; ++ti) {
         Track& tr = tracks_[ti];
         if (tr.active && now - tr.lastSeenMs > cfg_.trackTimeoutMs) tr.active = false;

@@ -3,18 +3,13 @@
 
 #include <Arduino.h>
 
-// Driver for the HLK-LD2450 24 GHz multi-target tracking radar.
+// HLK-LD2450. +Y is straight out from the antenna, +X is to the right.
+// Positions are mm, speed is cm/s (positive = moving away).
 //
-// Coordinate frame (looking out from the antenna face):
-//   +Y = straight out from the sensor (range), always >= 0
-//   +X = to the right, -X = to the left
-// Units: position in mm, speed in cm/s (positive = moving away from sensor).
-//
-// Data frame (30 bytes, ~10 Hz):
-//   AA FF 03 00 | target1 (8B) | target2 (8B) | target3 (8B) | 55 CC
-// Each target: int16 X, int16 Y, int16 speed, uint16 resolution, little endian,
-// where X/Y/speed use sign-magnitude with bit 15 SET meaning POSITIVE.
-// An all-zero target block means the slot is empty.
+// 30-byte frame, about 10 Hz:
+//   AA FF 03 00 | 3 targets x 8 bytes | 55 CC
+// X/Y/speed are sign-magnitude, little endian, and bit 15 set means positive
+// (opposite of the usual two's complement). All zeros = empty slot.
 
 class LD2450 {
 public:
@@ -23,10 +18,9 @@ public:
 
     struct Target {
         bool valid;
-        int16_t x;           // mm
-        int16_t y;           // mm
+        int16_t x, y;        // mm
         int16_t speed;       // cm/s
-        uint16_t resolution; // mm
+        uint16_t resolution;
     };
 
     struct FirmwareVersion {
@@ -35,16 +29,10 @@ public:
         uint32_t minor;
     };
 
-#if defined(ARDUINO_ARCH_ESP32)
-    // Opens the UART on the given pins and attaches the driver to it.
-    void begin(HardwareSerial& serial, int8_t rxPin, int8_t txPin,
+void begin(HardwareSerial& serial, int8_t rxPin, int8_t txPin,
                uint32_t baud = kDefaultBaud);
-#endif
-    // Attaches to an already-opened stream (UART must be 256000 8N1 by default).
-    void begin(Stream& stream);
 
-    // Non-blocking. Consumes available UART bytes; returns true when a complete,
-    // valid data frame has been decoded since the last call.
+    // non-blocking. true when a full frame landed since the last call.
     bool update();
 
     const Target& target(uint8_t i) const { return targets_[i]; }
@@ -54,16 +42,15 @@ public:
     uint32_t badFrameCount() const { return badFrames_; }
     uint32_t bytesReceived() const { return bytesRx_; }
 
-    // --- Configuration commands (block for up to ~timeoutMs each) ---
+    // config commands. each one blocks until the ack or cmdTimeoutMs.
     bool setMultiTargetMode();
     bool setSingleTargetMode();
     bool getFirmwareVersion(FirmwareVersion& out);
     bool restart();
     bool factoryReset();
 
-    // Zone filtering: type 0 = off, 1 = only detect inside zones,
-    // 2 = ignore inside zones. Each zone is an axis-aligned rectangle given by
-    // two diagonal corners in mm. Pass nullptr / count 0 for unused zones.
+    // zone filter type: 0 off, 1 keep only inside, 2 ignore inside.
+    // rectangles are two corners in mm. unused zones can be null.
     struct Zone { int16_t x1, y1, x2, y2; };
     bool setZoneFilter(uint8_t type, const Zone* zones, uint8_t count);
 

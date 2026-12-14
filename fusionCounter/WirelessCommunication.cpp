@@ -1,4 +1,14 @@
+#include <WiFi.h>
+#include <WiFiMulti.h>
 #include "WirelessCommunication.h"
+
+static void wireless_init();
+static void connect_to_server(WiFiClient &client);
+static String read_from_server(WiFiClient &client);
+static void write_to_server(WiFiClient &client, String value);
+static void update_count(uint32_t count);
+static void handle_reboot_request(WiFiClient &client);
+static void esploop1(void* pvParameters);
 
 //WiFi name and password, change the name to match your team, and choose your own password
 #define STASSID "team0001"
@@ -121,7 +131,7 @@ static void update_count(uint32_t occupancy)
   WiFiClient client;
   String transmitString = "#" + String(occupancy) + "\n";
   connect_to_server(client);    
-  write_to_server(client, transmitString);;    
+  write_to_server(client, transmitString);
   handle_reboot_request(client);
   client.stop();  
 }
